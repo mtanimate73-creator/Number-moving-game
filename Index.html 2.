@@ -1,0 +1,427 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Infinite Level Speed Number Game</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
+  body {
+    background: #090b12;
+    color: #fff;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    padding: 12px 0;
+    overflow: hidden;
+  }
+  #top-bar {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 12px;
+    font-size: 0.9rem;
+    font-weight: 700;
+    flex-wrap: wrap;
+    justify-content: center;
+    padding: 0 10px;
+  }
+  .badge {
+    background: #141824;
+    border: 1px solid #232b42;
+    padding: 7px 11px;
+    border-radius: 8px;
+    font-variant-numeric: tabular-nums;
+  }
+  #timer.danger { color: #ff4d4d; border-color: #ff4d4d; }
+  #sound-btn {
+    background: #141824;
+    border: 1px solid #232b42;
+    color: #fff;
+    padding: 7px 11px;
+    border-radius: 8px;
+    font-size: 0.85rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  #arena {
+    position: relative;
+    width: 92vw;
+    height: 92vw;
+    max-width: 440px;
+    max-height: 440px;
+    border-radius: 50%;
+    background: radial-gradient(circle, #14192b 0%, #090b12 76%);
+    border: 2px solid #1e2538;
+    box-shadow: 0 0 30px rgba(0,0,0,0.85);
+    transition: width 0.25s ease, height 0.25s ease;
+  }
+  .num {
+    position: absolute;
+    left: 0;
+    top: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-weight: 700;
+    border-radius: 50%;
+    cursor: pointer;
+    will-change: transform;
+    line-height: 1;
+  }
+  .num.hint { color: #ff3b3b; text-shadow: 0 0 10px rgba(255, 59, 59, 0.9); }
+  .num.found { color: #2ecc71; opacity: 0.22; pointer-events: none; }
+  .num.wrong { color: #ff3b3b; }
+  #overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(9, 11, 18, 0.93);
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    padding: 20px;
+    z-index: 10;
+  }
+  #overlay h2 { font-size: 1.8rem; margin-bottom: 8px; }
+  #overlay p { color: #9aa4bf; margin-bottom: 20px; font-size: 1.05rem; }
+  button.primary {
+    padding: 12px 26px;
+    font-size: 1rem;
+    font-weight: 700;
+    border: none;
+    border-radius: 8px;
+    background: #2563eb;
+    color: white;
+    cursor: pointer;
+  }
+  button.primary:active { background: #1d4ed8; }
+</style>
+</head>
+<body>
+
+  <div id="top-bar">
+    <div class="badge">Level <span id="level-num">1</span></div>
+    <div class="badge">Next: <span id="next-num">1</span>/<span id="max-num">10</span></div>
+    <div class="badge" id="timer">00:18.00</div>
+    <button id="sound-btn" onclick="toggleSound()">Sound: ON</button>
+  </div>
+
+  <div id="arena"></div>
+
+  <div id="overlay">
+    <h2 id="msg-title">Level Complete!</h2>
+    <p id="msg-sub">Ready for more numbers?</p>
+    <button class="primary" id="action-btn" onclick="nextAction()">Next Level</button>
+  </div>
+
+<script>
+  // Infinite level formula:
+  // Level 1 -> 10 numbers, Level 2 -> 18, Level 3 -> 28, Level 4 -> 40, Level 5 -> 54 ... (unbounded)
+  function getLevelConfig(levelIndex) {
+    const lvl = levelIndex + 1;
+    const maxCount = 10 + (lvl - 1) * 7 + Math.floor(((lvl - 1) * lvl) / 2);
+
+    // Time scales with number count, gradually becoming slightly tighter at higher levels
+    const secondsPerNumber = Math.max(0.55, 1.45 - (lvl - 1) * 0.04);
+    const totalSeconds = Math.max(12, Math.round(maxCount * secondsPerNumber));
+
+    // Rotation speed scales gently up to a smooth cap
+    const rotSpeed = Math.min(0.85, 0.22 + (lvl - 1) * 0.04);
+
+    return {
+      level: lvl,
+      max: maxCount,
+      time: totalSeconds,
+      rotSpeed
+    };
+  }
+
+  let currentLevel = 0;
+  let currentTarget = 1;
+  let maxNumber = 10;
+  let totalTimeMs = 18000;
+  let timeLeft = 18000;
+  let timerRunning = false;
+  let lastFrame = null;
+  let animId = null;
+  let wonLastRound = false;
+  let soundEnabled = true;
+  let audioCtx = null;
+  let orbitAngle = 0;
+  let items = [];
+
+  const arena = document.getElementById('arena');
+  const levelEl = document.getElementById('level-num');
+  const nextEl = document.getElementById('next-num');
+  const maxEl = document.getElementById('max-num');
+  const timerEl = document.getElementById('timer');
+  const soundBtn = document.getElementById('sound-btn');
+  const overlay = document.getElementById('overlay');
+  const msgTitle = document.getElementById('msg-title');
+  const msgSub = document.getElementById('msg-sub');
+  const actionBtn = document.getElementById('action-btn');
+
+  function getAudioContext() {
+    if (!audioCtx) {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioContextClass) audioCtx = new AudioContextClass();
+    }
+    if (audioCtx && audioCtx.state === 'suspended') {
+      audioCtx.resume();
+    }
+    return audioCtx;
+  }
+
+  function playTone(freq, duration, type = 'sine', gainVal = 0.12, slideTo = null) {
+    if (!soundEnabled) return;
+    const ctx = getAudioContext();
+    if (!ctx) return;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    const now = ctx.currentTime;
+
+    osc.frequency.setValueAtTime(freq, now);
+    if (slideTo) {
+      osc.frequency.exponentialRampToValueAtTime(slideTo, now + duration);
+    }
+
+    gain.gain.setValueAtTime(gainVal, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(now);
+    osc.stop(now + duration);
+  }
+
+  function playCorrectSound(progress) {
+    const baseFreq = 440 + Math.min(progress, 1) * 340;
+    playTone(baseFreq, 0.1, 'triangle', 0.13, baseFreq * 1.25);
+  }
+
+  function playWrongSound() {
+    playTone(170, 0.18, 'sawtooth', 0.13, 110);
+  }
+
+  function playWinSound() {
+    playTone(523.25, 0.12, 'triangle', 0.15);
+    setTimeout(() => playTone(659.25, 0.12, 'triangle', 0.15), 110);
+    setTimeout(() => playTone(783.99, 0.25, 'triangle', 0.16), 220);
+  }
+
+  function playLoseSound() {
+    playTone(300, 0.18, 'sawtooth', 0.12, 220);
+    setTimeout(() => playTone(210, 0.28, 'sawtooth', 0.12, 130), 170);
+  }
+
+  function toggleSound() {
+    soundEnabled = !soundEnabled;
+    soundBtn.textContent = soundEnabled ? 'Sound: ON' : 'Sound: OFF';
+    if (soundEnabled) playTone(587.33, 0.09, 'sine', 0.1);
+  }
+
+  function formatTime(ms) {
+    const safe = Math.max(0, ms);
+    const mins = Math.floor(safe / 60000);
+    const secs = Math.floor((safe % 60000) / 1000);
+    const centis = Math.floor((safe % 1000) / 10);
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(centis).padStart(2, '0')}`;
+  }
+
+  function renderPositions(radius, boxHalf) {
+    const cosA = Math.cos(orbitAngle);
+    const sinA = Math.sin(orbitAngle);
+
+    for (const item of items) {
+      const rx = item.dx * cosA - item.dy * sinA;
+      const ry = item.dx * sinA + item.dy * cosA;
+      const x = radius + rx - boxHalf + (item.wrongShake || 0);
+      const y = radius + ry - boxHalf;
+      item.el.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+    }
+  }
+
+  function gameLoop(now) {
+    if (!timerRunning) return;
+    if (!lastFrame) lastFrame = now;
+    const dtMs = now - lastFrame;
+    const dtSec = dtMs / 1000;
+    lastFrame = now;
+
+    timeLeft -= dtMs;
+    if (timeLeft <= 5000) timerEl.classList.add('danger');
+    timerEl.textContent = formatTime(timeLeft);
+
+    if (timeLeft <= 0) {
+      timeLeft = 0;
+      timerEl.textContent = formatTime(0);
+      timerRunning = false;
+      playLoseSound();
+      endRound(false);
+      return;
+    }
+
+    // First half of timer: clockwise (+1)
+    // Second half of timer: anticlockwise (-1)
+    const elapsedRatio = 1 - (timeLeft / totalTimeMs);
+    const direction = elapsedRatio < 0.5 ? 1 : -1;
+    const cfg = getLevelConfig(currentLevel);
+
+    orbitAngle += direction * cfg.rotSpeed * dtSec;
+    const radius = arena.clientWidth / 2;
+    const boxHalf = items.length ? items[0].boxHalf : 15;
+    renderPositions(radius, boxHalf);
+
+    animId = requestAnimationFrame(gameLoop);
+  }
+
+  function loadLevel() {
+    cancelAnimationFrame(animId);
+    timerRunning = false;
+    lastFrame = null;
+    orbitAngle = 0;
+    items = [];
+    timerEl.classList.remove('danger');
+    overlay.style.display = 'none';
+
+    const cfg = getLevelConfig(currentLevel);
+    maxNumber = cfg.max;
+    totalTimeMs = cfg.time * 1000;
+    timeLeft = totalTimeMs;
+    currentTarget = 1;
+
+    levelEl.textContent = cfg.level;
+    nextEl.textContent = 1;
+    maxEl.textContent = maxNumber;
+    timerEl.textContent = formatTime(timeLeft);
+    arena.innerHTML = '';
+
+    const size = arena.clientWidth;
+    const radius = size / 2;
+
+    // Dynamically adjust font/tap box size and minimum spacing as number count grows infinitely
+    const fontSizePx = Math.max(10, Math.min(18, Math.round(18 - Math.log2(maxNumber / 8) * 1.9)));
+    const boxSize = Math.max(20, Math.min(36, fontSizePx * 2.05));
+    const boxHalf = boxSize / 2;
+    const edgeMargin = boxHalf + 6;
+    const maxAllowedRadius = Math.max(20, radius - edgeMargin);
+
+    // Estimate comfortable spacing based on area per number
+    const usableArea = Math.PI * maxAllowedRadius * maxAllowedRadius;
+    const idealDist = Math.sqrt((usableArea / maxNumber) * 0.68);
+    let minDist = Math.max(fontSizePx * 1.35, Math.min(radius * 0.45, idealDist));
+
+    const placedOffsets = [];
+
+    for (let n = 1; n <= maxNumber; n++) {
+      let dx = 0, dy = 0, valid = false, attempts = 0;
+      let currentMinDist = minDist;
+
+      while (!valid && attempts < 900) {
+        attempts++;
+        // Gradually relax spacing only if the arena gets very dense at huge counts
+        if (attempts % 225 === 0) currentMinDist *= 0.88;
+
+        const angle = Math.random() * Math.PI * 2;
+        const r = Math.sqrt(Math.random()) * maxAllowedRadius;
+        dx = r * Math.cos(angle);
+        dy = r * Math.sin(angle);
+
+        valid = placedOffsets.every(p => Math.hypot(p.dx - dx, p.dy - dy) >= currentMinDist);
+      }
+
+      placedOffsets.push({ dx, dy });
+
+      const el = document.createElement('div');
+      el.className = 'num' + (n === 1 ? ' hint' : '');
+      el.textContent = n;
+      el.style.width = `${boxSize}px`;
+      el.style.height = `${boxSize}px`;
+      el.style.fontSize = `${fontSizePx}px`;
+
+      const item = { n, dx, dy, el, boxHalf, wrongShake: 0 };
+      items.push(item);
+
+      el.addEventListener('pointerdown', () => handleTap(item));
+      arena.appendChild(el);
+    }
+
+    renderPositions(radius, boxHalf);
+  }
+
+  function handleTap(item) {
+    getAudioContext();
+
+    if (item.n === 1 && !timerRunning) {
+      timerRunning = true;
+      lastFrame = performance.now();
+      animId = requestAnimationFrame(gameLoop);
+    }
+
+    if (item.n === currentTarget) {
+      item.el.classList.remove('hint');
+      item.el.classList.add('found');
+      playCorrectSound(currentTarget / maxNumber);
+      currentTarget++;
+
+      if (currentTarget > maxNumber) {
+        timerRunning = false;
+        cancelAnimationFrame(animId);
+        playWinSound();
+        endRound(true);
+      } else {
+        nextEl.textContent = currentTarget;
+      }
+    } else {
+      playWrongSound();
+      if (navigator.vibrate) navigator.vibrate(40);
+      item.el.classList.add('wrong');
+      const radius = arena.clientWidth / 2;
+
+      item.wrongShake = -4;
+      renderPositions(radius, item.boxHalf);
+
+      setTimeout(() => {
+        item.wrongShake = 4;
+        renderPositions(radius, item.boxHalf);
+      }, 60);
+
+      setTimeout(() => {
+        item.wrongShake = 0;
+        item.el.classList.remove('wrong');
+        renderPositions(radius, item.boxHalf);
+      }, 150);
+    }
+  }
+
+  function endRound(won) {
+    wonLastRound = won;
+    overlay.style.display = 'flex';
+    if (won) {
+      msgTitle.textContent = `Level ${currentLevel + 1} Clear!`;
+      msgSub.textContent = `Time left: ${formatTime(timeLeft)}`;
+      actionBtn.textContent = `Start Level ${currentLevel + 2}`;
+    } else {
+      msgTitle.textContent = `Time's Up!`;
+      msgSub.textContent = `You reached ${currentTarget - 1} of ${maxNumber}.`;
+      actionBtn.textContent = `Retry Level ${currentLevel + 1}`;
+    }
+  }
+
+  function nextAction() {
+    if (wonLastRound) currentLevel++;
+    loadLevel();
+  }
+
+  loadLevel();
+</script>
+</body>
+</html>
